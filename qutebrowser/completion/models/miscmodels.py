@@ -12,6 +12,7 @@ from qutebrowser.config import config, configdata
 from qutebrowser.utils import objreg, log, utils
 from qutebrowser.completion.models import completionmodel, listcategory, util
 from qutebrowser.browser import inspector
+from qutebrowser.misc import deferred
 
 
 def command(*, info):
@@ -129,7 +130,10 @@ def _tabs(*, win_id_filter=lambda _win_id: True, add_win_id=True, cur_win_id=Non
             tab_str = ("{}/{}".format(win_id, idx + 1) if add_win_id
                        else str(idx + 1))
 
-            pid = tab.renderer_process_pid()
+            # A lazy-restored tab that was never activated has no renderer
+            # process yet, so don't report a (stale or zero) PID for it.
+            is_deferred = deferred.is_deferred(tab)
+            pid = None if is_deferred else tab.renderer_process_pid()
 
             tab_entries.append((
                 tab_str,

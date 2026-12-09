@@ -6,12 +6,10 @@
 
 import os
 import os.path
-import itertools
-import urllib
 import shutil
 import pathlib
 from typing import Any, TypeAlias, cast
-from collections.abc import Iterable, MutableMapping, MutableSequence
+from collections.abc import Iterable, MutableMapping
 
 from qutebrowser.qt.core import Qt, QUrl, QObject, QPoint, QTimer, QDateTime
 import yaml
@@ -24,6 +22,7 @@ from qutebrowser.completion.models import miscmodels
 from qutebrowser.mainwindow import mainwindow
 from qutebrowser.qt import sip
 from qutebrowser.misc import objects, throttle
+from qutebrowser.misc import deferred
 
 
 _JsonType: TypeAlias = MutableMapping[str, Any]
@@ -231,6 +230,22 @@ class SessionManager(QObject):
             active: Whether the tab is currently active.
             with_history: Include the tab's history.
         """
+        deferred_data = deferred.session_dict_for(tab)
+        if deferred_data is not None:
+            # A lazy-restored tab that was never activated has no loaded
+            # history; persist its saved state directly instead.
+            if active:
+                deferred_data['active'] = True
+            if not with_history:
+                # Match the non-deferred --no-history behavior: keep only
+                # the current entry rather than the full back/forward list.
+                current = next(
+                    (entry for entry in deferred_data['history']
+                     if entry.get('active')),
+                    deferred_data['history'][-1])
+                deferred_data['history'] = [current]
+            return deferred_data
+
         data: _JsonType = {'history': []}
         if active:
             data['active'] = True
@@ -374,21 +389,31 @@ class SessionManager(QObject):
         """Temporarily save the session for the last closed window."""
         self._last_window_session = self._save_all()
 
+    def _load_deferred_tab(self, new_tab, data):
+        """Restore a tab lazily without loading any web content.
+
+        The tab keeps its full history in deferred state and merely shows the
+        saved title/URL/pinned information in the tab bar.  No network request
+        is made until the tab is first activated (see
+        ``deferred.materialize``).
+        """
+        try:
+            state = deferred.DeferredTab.from_session_dict(data)
+        except deferred.DeferredError as e:
+            raise SessionError(e)
+        deferred.set_state(new_tab, state)
+        new_tab.data.pinned = state.pinned
+        # Make the tab bar show the saved title immediately.
+        new_tab.title_changed.emit(state.title)
+        # Make completion/URL display report the saved URL without loading.
+        new_tab.data.deferred_url = state.url
+        new_tab.url_changed.emit(QUrl.fromEncoded(
+            state.url.encode('ascii')))
+
     def _load_tab(self, new_tab, data):  # noqa: C901
         """Load yaml data into a newly opened tab."""
         entries = []
-        lazy_load: MutableSequence[_JsonType] = []
-        # use len(data['history'])
-        # -> dropwhile empty if not session.lazy_session
-        lazy_index = len(data['history'])
-        gen = itertools.chain(
-            itertools.takewhile(lambda _: not lazy_load,
-                                enumerate(data['history'])),
-            enumerate(lazy_load),
-            itertools.dropwhile(lambda i: i[0] < lazy_index,
-                                enumerate(data['history'])))
-
-        for i, histentry in gen:
+        for histentry in data['history']:
             user_data = {}
 
             if 'zoom' in data:
@@ -411,20 +436,6 @@ class SessionManager(QObject):
 
             if 'pinned' in histentry:
                 new_tab.data.pinned = histentry['pinned']
-
-            if (config.val.session.lazy_restore and
-                    histentry.get('active', False) and
-                    not histentry['url'].startswith('qute://back')):
-                # remove "active" mark and insert back page marked as active
-                lazy_index = i + 1
-                lazy_load.append({
-                    'title': histentry['title'],
-                    'url':
-                        'qute://back#' +
-                        urllib.parse.quote(histentry['title']),
-                    'active': True
-                })
-                histentry['active'] = False
 
             active = histentry.get('active', False)
             url = QUrl.fromEncoded(histentry['url'].encode('ascii'))
@@ -463,9 +474,16 @@ class SessionManager(QObject):
         tabbed_browser = objreg.get('tabbed-browser', scope='window',
                                     window=window.win_id)
         tab_to_focus = None
+        lazy = config.val.session.lazy_restore
         for i, tab in enumerate(win['tabs']):
             new_tab = tabbed_browser.tabopen(background=False)
-            self._load_tab(new_tab, tab)
+            # With lazy restore, every tab except the one that should be
+            # focused is created as a deferred tab: it shows its saved
+            # title/URL/pinned state without loading any web content.
+            if lazy and not tab.get('active', False):
+                self._load_deferred_tab(new_tab, tab)
+            else:
+                self._load_tab(new_tab, tab)
             if tab.get('active', False):
                 tab_to_focus = i
             if new_tab.data.pinned:

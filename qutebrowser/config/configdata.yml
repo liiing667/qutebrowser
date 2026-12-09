@@ -128,7 +128,14 @@ session.default_name:
 session.lazy_restore:
   type: Bool
   default: false
-  desc: Load a restored tab as soon as it takes focus.
+  desc: >-
+    Restore background tabs without loading their pages.
+
+    When enabled, all tabs except the focused one are restored in a
+    suspended state: they keep their title, URL, pinned flag and full
+    back/forward history (including zoom and scroll position), but do not
+    access the network until they are first activated. This keeps memory
+    usage low and makes large sessions restore quickly.
 
 backend:
   type:

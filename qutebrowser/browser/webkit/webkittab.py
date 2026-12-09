@@ -894,6 +894,9 @@ class WebKitTab(browsertab.AbstractTab):
         self._widget.load(url)
 
     def url(self, *, requested=False):
+        deferred_url = self.deferred_url()
+        if deferred_url is not None:
+            return deferred_url
         frame = self._widget.page().mainFrame()
         if requested:
             return frame.requestedUrl()

@@ -19,6 +19,16 @@ breaking changes (such as renamed commands) can happen in minor releases.
 v3.8.0 (unreleased)
 -------------------
 
+Added
+~~~~~
+
+- `session.lazy_restore` now restores background tabs without loading their
+  pages. Suspended tabs keep their title, URL, pinned flag and full
+  back/forward history (including zoom and scroll position), and only access
+  the network when first activated. This makes large sessions restore much
+  faster and with a smaller memory footprint. Restoring a closed suspended
+  tab via `:undo` preserves the same state.
+
 Removed
 ~~~~~~~
 

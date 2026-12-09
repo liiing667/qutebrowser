@@ -119,6 +119,9 @@ class TabData:
         netrc_used: Whether netrc authentication was performed.
         input_mode: current input mode for the tab.
         splitter: InspectorSplitter used to show inspector inside the tab.
+        deferred: A DeferredTab holding saved state while the tab's page has
+                  not been loaded yet (session.lazy_restore), or None.
+        deferred_url: The saved encoded URL string reported while deferred.
     """
 
     keep_icon: bool = False
@@ -132,6 +135,8 @@ class TabData:
     input_mode: usertypes.KeyMode = usertypes.KeyMode.normal
     last_navigation: usertypes.NavigationRequest | None = None
     splitter: miscwidgets.InspectorSplitter | None = None
+    deferred: Optional['object'] = None
+    deferred_url: Optional[str] = None
 
     def should_show_icon(self) -> bool:
         return (config.val.tabs.favicons.show == 'always' or
@@ -1226,6 +1231,12 @@ class AbstractTab(QWidget):
 
     def url(self, *, requested: bool = False) -> QUrl:
         raise NotImplementedError
+
+    def deferred_url(self) -> QUrl | None:
+        """Return the saved URL while this tab is deferred, else None."""
+        if self.data.deferred is not None:
+            return QUrl.fromEncoded(self.data.deferred_url.encode('ascii'))
+        return None
 
     def progress(self) -> int:
         return self._progress

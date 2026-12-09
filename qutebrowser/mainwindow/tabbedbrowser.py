@@ -22,6 +22,7 @@ from qutebrowser.config import config
 from qutebrowser.keyinput import modeman
 from qutebrowser.mainwindow import tabwidget, mainwindow
 from qutebrowser.browser import signalfilter, browsertab, history
+from qutebrowser.misc import deferred
 from qutebrowser.utils import (log, usertypes, utils, qtutils,
                                urlutils, message, jinja, version)
 from qutebrowser.misc import quitter, objects
@@ -36,6 +37,7 @@ class _UndoEntry:
     history: bytes
     index: int
     pinned: bool
+    deferred_state: object | None = None
     created_at: datetime.datetime = dataclasses.field(
         default_factory=datetime.datetime.now)
 
@@ -507,19 +509,34 @@ class TabbedBrowser(QWidget):
             # way.
             urlutils.invalid_url_error(tab.url(), "saving tab")
         elif add_undo:
-            try:
-                history_data = tab.history.private_api.serialize()
-            except browsertab.WebTabError:
-                pass  # special URL
-            else:
+            deferred_state = deferred.get_state(tab)
+            if deferred_state is not None:
+                # A lazy-restored tab that was never activated has no loaded
+                # history. Keep its saved state so :undo restores it as a
+                # deferred tab again, preserving history/zoom/scroll/pinned.
                 entry = _UndoEntry(url=tab.url(),
-                                   history=history_data,
+                                   history=b'',
                                    index=idx,
-                                   pinned=tab.data.pinned)
+                                   pinned=tab.data.pinned,
+                                   deferred_state=deferred_state)
                 if new_undo or not self.undo_stack:
                     self.undo_stack.append([entry])
                 else:
                     self.undo_stack[-1].append(entry)
+            else:
+                try:
+                    history_data = tab.history.private_api.serialize()
+                except browsertab.WebTabError:
+                    pass  # special URL
+                else:
+                    entry = _UndoEntry(url=tab.url(),
+                                       history=history_data,
+                                       index=idx,
+                                       pinned=tab.data.pinned)
+                    if new_undo or not self.undo_stack:
+                        self.undo_stack.append([entry])
+                    else:
+                        self.undo_stack[-1].append(entry)
 
         tab.private_api.shutdown()
         self.widget.removeTab(idx)
@@ -561,8 +578,12 @@ class TabbedBrowser(QWidget):
             else:
                 newtab = self.tabopen(background=False, idx=entry.index)
 
-            newtab.history.private_api.deserialize(entry.history)
-            newtab.set_pinned(entry.pinned)
+            if entry.deferred_state is not None:
+                # Restore the tab in its deferred (not yet loaded) state.
+                deferred.attach(newtab, entry.deferred_state)
+            else:
+                newtab.history.private_api.deserialize(entry.history)
+                newtab.set_pinned(entry.pinned)
             newtab.setFocus()
 
     @pyqtSlot('QUrl', bool)
@@ -905,6 +926,11 @@ class TabbedBrowser(QWidget):
 
         log.modes.debug("Current tab changed, focusing {!r}".format(tab))
         tab.setFocus()
+
+        # A deferred (lazy-restored) tab only loads its page when it is first
+        # activated. This is the single point at which it may access the web.
+        if deferred.is_deferred(tab):
+            deferred.materialize(tab)
 
         modes_to_leave = [usertypes.KeyMode.hint, usertypes.KeyMode.caret]
 

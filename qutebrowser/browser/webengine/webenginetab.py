@@ -644,6 +644,7 @@ class WebEngineHistoryPrivate(browsertab.AbstractHistoryPrivate):
         if not items:
             return
 
+        cur_idx = len(items) - 1
         for i, item in enumerate(items):
             if item.active:
                 cur_idx = i
@@ -656,30 +657,56 @@ class WebEngineHistoryPrivate(browsertab.AbstractHistoryPrivate):
         self._tab.load_url(url)
 
     def load_items(self, items):
-        self._load_items_workaround(items)
+        if machinery.IS_QT5:
+            # Full history restore was broken on Qt 5.15, see
+            # https://github.com/qutebrowser/qutebrowser/issues/5359
+            self._load_items_workaround(items)
+        else:
+            self._load_items_proper(items)
 
     def _load_items_proper(self, items):
-        """Load session items properly.
+        """Load session items with the full back/forward history.
 
-        Currently unused, but should be revived.
+        Restoring the serialized history loads the active entry's page while
+        preserving navigation order, per-entry zoom and scroll position.
         """
-        if items:
-            self._tab.before_load_started.emit(items[-1].url)
+        if not items:
+            return
 
-        stream, _data, cur_data = tabhistory.serialize(items)
-        qtutils.deserialize_stream(stream, self._history)
+        if not any(item.active for item in items):
+            # Malformed/legacy data without an active item cannot be
+            # serialized; fall back to loading the most recent entry.
+            log.webview.warning(
+                "Session history has no active item, loading latest URL")
+            self._load_items_workaround(items)
+            return
 
-        @pyqtSlot()
-        def _on_load_finished():
-            self._tab.scroller.to_point(cur_data['scroll-pos'])
-            self._tab.load_finished.disconnect(_on_load_finished)
+        active_item = next(item for item in items if item.active)
+        self._tab.before_load_started.emit(active_item.url)
 
-        if cur_data is not None:
-            if 'zoom' in cur_data:
-                self._tab.zoom.set_factor(cur_data['zoom'])
-            if ('scroll-pos' in cur_data and
-                    self._tab.scroller.pos_px() == QPoint(0, 0)):
-                self._tab.load_finished.connect(_on_load_finished)
+        try:
+            stream, _data, cur_data = tabhistory.serialize(items)
+            qtutils.deserialize_stream(stream, self._history)
+        except OSError as e:
+            log.webview.warning(
+                f"Failed to restore full session history: {e}")
+            self._load_items_workaround(items)
+            return
+
+        if cur_data is None:
+            return
+
+        if 'zoom' in cur_data:
+            self._tab.zoom.set_factor(cur_data['zoom'])
+
+        if ('scroll-pos' in cur_data and
+                self._tab.scroller.pos_px() == QPoint(0, 0)):
+            @pyqtSlot()
+            def _on_load_finished():
+                self._tab.scroller.to_point(cur_data['scroll-pos'])
+                self._tab.load_finished.disconnect(_on_load_finished)
+
+            self._tab.load_finished.connect(_on_load_finished)
 
 
 class WebEngineHistory(browsertab.AbstractHistory):
@@ -1361,6 +1388,9 @@ class WebEngineTab(browsertab.AbstractTab):
         self._widget.load(url)
 
     def url(self, *, requested=False):
+        deferred_url = self.deferred_url()
+        if deferred_url is not None:
+            return deferred_url
         page = self._widget.page()
         if requested:
             return page.requestedUrl()
